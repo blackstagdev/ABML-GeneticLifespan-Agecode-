@@ -1,10 +1,14 @@
 // Builds the Genetic LifeSpan channel API payload for a Shopify order.
 // Pure functions (no I/O) so they can be unit tested.
-// Spec: docs/ALPHA-BIOMED-API-INTEGRATION V2 (10/23/2026), sections 4-6.
+// Spec: docs/ALPHA-BIOMED-API-INTEGRATION V3 (11/13/2026), sections 4-6.
 //   - one request per Shopify order (top-level product fields for one AgeCode line, items[] for several)
 //   - unit_price = per unit after discounts, no tax or shipping; price_paid = product total
 //   - no address2 field: apt/suite goes on address1
 //   - test orders: alpha_order_id "TEST-..." and first_name "TEST"
+//   - Premier Longevity Bundle (product tagged "agecode-bundle", no gls.product_type): sent as the standalone
+//     items AgeCode Premier ×1 + AgeCode Premier Follow-Up ×2 per bundle. Genetic LifeSpan schedules and ships
+//     the follow-ups. They asked for no bundle product_type (Rommel, 12/2026: a bundle variant makes their
+//     Shopify split it into components and charge tax).
 import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js";
 
 export const GLS_PRODUCT_TYPES = [
@@ -31,6 +35,13 @@ export interface OrderAddress {
   phone: string | null;
 }
 
+// Product tag that marks the Premier Longevity Bundle (also used by the theme to show its Add to cart).
+export const BUNDLE_TAG = "agecode-bundle";
+export const BUNDLE_CONTENTS = [
+  { productType: "AgeCode Premier", perBundle: 1 },
+  { productType: "AgeCode Premier Follow-Up", perBundle: 2 },
+] as const;
+
 export interface OrderLine {
   id: string;
   title: string;
@@ -38,6 +49,8 @@ export interface OrderLine {
   quantity: number;
   // value of the variant metafield gls.product_type
   productType: string | null;
+  // the product is tagged agecode-bundle
+  bundle?: boolean;
   // amounts in shop currency
   originalUnitPrice: number;
   discountTotal: number;
@@ -122,7 +135,19 @@ export function normalizeProductType(value: string | null | undefined) {
 }
 
 export function isAgecodeLine(line: OrderLine) {
-  return clean(line.productType) !== "";
+  return clean(line.productType) !== "" || Boolean(line.bundle);
+}
+
+// Splits one bundle's price (after discounts) over Premier ×1 + Follow-Up ×2 in equal thirds, to the cent.
+// The Follow-Ups get the rounded-down third, Premier the rest, so the lines always add up to the bundle price.
+// e.g. 3599.99 -> Premier 1200.01, Follow-Up 1199.99 ×2.
+export function splitBundlePrice(bundlePrice: number) {
+  const cents = Math.round(bundlePrice * 100);
+  const followUp = Math.floor(cents / 3);
+  return { "AgeCode Premier": (cents - 2 * followUp) / 100, "AgeCode Premier Follow-Up": followUp / 100 } as Record<
+    string,
+    number
+  >;
 }
 
 export function normalizePhone(raw: string | null | undefined, country?: string | null) {
@@ -150,7 +175,25 @@ export function buildGlsOrder(order: OrderInput, options: BuildOptions = {}): Bu
   const ship = order.shippingAddress;
   const errors: string[] = [];
 
-  const items: BuiltItem[] = agecodeLines.map((line) => {
+  const items: BuiltItem[] = agecodeLines.flatMap((line): BuiltItem[] => {
+    if (line.bundle) {
+      if (clean(line.productType)) {
+        errors.push(
+          `${line.sku || line.title} is the bundle (tag ${BUNDLE_TAG}) but also has gls.product_type "${clean(line.productType)}". Remove the product type from the bundle variant.`,
+        );
+      }
+      const prices = splitBundlePrice(unitPrice(line));
+      return BUNDLE_CONTENTS.map(({ productType, perBundle }) => {
+        const quantity = line.quantity * perBundle;
+        return {
+          lineItemId: line.id,
+          productType,
+          quantity,
+          unitPrice: prices[productType],
+          lineTotal: roundMoney(prices[productType] * quantity),
+        };
+      });
+    }
     const productType = normalizeProductType(line.productType);
     if (!(GLS_PRODUCT_TYPES as readonly string[]).includes(productType)) {
       errors.push(
@@ -158,13 +201,15 @@ export function buildGlsOrder(order: OrderInput, options: BuildOptions = {}): Bu
       );
     }
     const price = unitPrice(line);
-    return {
-      lineItemId: line.id,
-      productType,
-      quantity: line.quantity,
-      unitPrice: price,
-      lineTotal: roundMoney(price * line.quantity),
-    };
+    return [
+      {
+        lineItemId: line.id,
+        productType,
+        quantity: line.quantity,
+        unitPrice: price,
+        lineTotal: roundMoney(price * line.quantity),
+      },
+    ];
   });
   const pricePaid = roundMoney(items.reduce((sum, item) => sum + item.lineTotal, 0));
 

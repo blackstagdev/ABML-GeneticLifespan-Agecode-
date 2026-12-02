@@ -1,6 +1,6 @@
 // Shopify Admin GraphQL calls used by the processor.
 import type { AdminApiContext } from "@shopify/shopify-app-react-router/server";
-import type { OrderInput } from "./payload";
+import { BUNDLE_TAG, type OrderInput } from "./payload";
 
 export const SYNC_METAFIELD = { namespace: "gls", key: "sync" } as const;
 
@@ -61,6 +61,9 @@ const ORDER_QUERY = `#graphql
             id
             productType: metafield(namespace: "gls", key: "product_type") {
               value
+            }
+            product {
+              tags
             }
           }
         }
@@ -177,7 +180,7 @@ interface OrderQueryResult {
         currentQuantity: number;
         originalUnitPriceSet: Money;
         discountAllocations: { allocatedAmountSet: Money }[];
-        variant: { id: string; productType: { value: string } | null } | null;
+        variant: { id: string; productType: { value: string } | null; product: { tags: string[] } | null } | null;
       }[];
     };
   } | null;
@@ -228,6 +231,7 @@ export async function loadOrder(admin: Admin, orderGid: string): Promise<LoadedO
       sku: line.sku,
       quantity: line.currentQuantity,
       productType: line.variant?.productType?.value ?? null,
+      bundle: (line.variant?.product?.tags ?? []).includes(BUNDLE_TAG),
       originalUnitPrice: amount(line.originalUnitPriceSet?.shopMoney),
       discountTotal: (line.discountAllocations ?? []).reduce(
         (sum, allocation) => sum + amount(allocation.allocatedAmountSet?.shopMoney),

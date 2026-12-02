@@ -151,6 +151,10 @@ See [.env.example](.env.example) for the full list. The main ones:
   doesn't ship. Tag `gls-cancelled` on success. If they already shipped it (409) it's a return: email
   Genetic LifeSpan. A 502/timeout is never retried automatically (tag `gls-cancel-check`): contact them,
   then press "Cancel at Genetic LifeSpan" again. Cancelling never refunds the customer.
+- **Premier Longevity Bundle:** a product tagged `agecode-bundle` (variant **without** `gls.product_type`) is sent
+  as AgeCode Premier ×1 + AgeCode Premier Follow-Up ×2 per bundle, price split in equal thirds to the cent
+  (3599.99 → 1200.01 + 1199.99 ×2). Genetic LifeSpan schedules and ships the follow-ups. No bundle product_type:
+  Genetic LifeSpan asked for standalone product types only.
 - **Refunds** only alert (a refund may be partial; the GLS cancel is for the whole order). If the kit
   shouldn't ship, press **Cancel at Genetic LifeSpan** on the order in the app.
 - **Tracking:** Genetic LifeSpan emails tracking numbers to the Alpha ops inbox they have on file

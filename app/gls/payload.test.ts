@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { buildGlsOrder, describeItems, normalizePhone, unitPrice, type OrderInput, type OrderLine } from "./payload";
+import {
+  buildGlsOrder,
+  describeItems,
+  normalizePhone,
+  splitBundlePrice,
+  unitPrice,
+  type OrderInput,
+  type OrderLine,
+} from "./payload";
 
 function line(overrides: Partial<OrderLine> = {}): OrderLine {
   return {
@@ -174,5 +182,69 @@ describe("normalizePhone", () => {
   it("rejects empty or too-short values", () => {
     expect(normalizePhone("", "US")).toBeNull();
     expect(normalizePhone("12345", "US")).toBeNull();
+  });
+});
+
+describe("Premier Longevity Bundle", () => {
+  const bundle = (overrides: Partial<OrderLine> = {}) =>
+    line({
+      id: "gid://shopify/LineItem/9",
+      title: "AgeCode Premier Longevity Bundle",
+      sku: "AGC-BUNDLE",
+      productType: null,
+      bundle: true,
+      originalUnitPrice: 3599.99,
+      ...overrides,
+    });
+
+  it("splits the bundle price in equal thirds to the cent", () => {
+    expect(splitBundlePrice(3599.99)).toEqual({ "AgeCode Premier": 1200.01, "AgeCode Premier Follow-Up": 1199.99 });
+    expect(splitBundlePrice(3600)).toEqual({ "AgeCode Premier": 1200, "AgeCode Premier Follow-Up": 1200 });
+    expect(splitBundlePrice(0)).toEqual({ "AgeCode Premier": 0, "AgeCode Premier Follow-Up": 0 });
+  });
+
+  it("sends a bundle as Premier ×1 + Premier Follow-Up ×2 (no bundle product_type)", () => {
+    const built = buildGlsOrder(order({ lines: [bundle()] }))!;
+    expect(built.errors).toEqual([]);
+    expect(built.payload?.items).toEqual([
+      { product_type: "AgeCode Premier", quantity: 1, unit_price: 1200.01 },
+      { product_type: "AgeCode Premier Follow-Up", quantity: 2, unit_price: 1199.99 },
+    ]);
+    expect(built.payload?.price_paid).toBe(3599.99);
+    expect(built.items.every((item) => item.lineItemId === "gid://shopify/LineItem/9")).toBe(true);
+  });
+
+  it("multiplies by the bundle quantity and applies discounts", () => {
+    const built = buildGlsOrder(order({ lines: [bundle({ quantity: 2, discountTotal: 199.98 })] }))!;
+    // 2 × 3599.99 - 199.98 = 7000.00 -> 3500.00 per bundle -> 1166.68 + 1166.66 × 2
+    expect(built.payload?.items).toEqual([
+      { product_type: "AgeCode Premier", quantity: 2, unit_price: 1166.68 },
+      { product_type: "AgeCode Premier Follow-Up", quantity: 4, unit_price: 1166.66 },
+    ]);
+    expect(built.payload?.price_paid).toBe(7000);
+  });
+
+  it("combines with other AgeCode lines and skips non-AgeCode lines", () => {
+    const built = buildGlsOrder(
+      order({
+        lines: [
+          bundle(),
+          line({ id: "w", productType: "AgeCode Wellness Essentials", sku: "AGC-WE", originalUnitPrice: 399 }),
+          line({ id: "x", productType: null, sku: "OTHER" }),
+        ],
+      }),
+    )!;
+    expect(built.payload?.items?.map((item) => item.product_type)).toEqual([
+      "AgeCode Premier",
+      "AgeCode Premier Follow-Up",
+      "AgeCode Wellness Essentials",
+    ]);
+    expect(built.payload?.price_paid).toBe(3998.99);
+  });
+
+  it("refuses a bundle variant that also has a gls.product_type", () => {
+    const built = buildGlsOrder(order({ lines: [bundle({ productType: "AgeCode Premier" })] }))!;
+    expect(built.payload).toBeNull();
+    expect(built.errors[0]).toContain("Remove the product type from the bundle variant");
   });
 });
